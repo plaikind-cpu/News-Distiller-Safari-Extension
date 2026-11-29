@@ -64,6 +64,7 @@ document.addEventListener('DOMContentLoaded', async function() {
   } catch(e) {}
 
   document.getElementById('authHeader').addEventListener('click', toggleAuth);
+  restoreJob();
   document.getElementById('saveCodeBtn').addEventListener('click', saveCode);
   document.getElementById('testCodeBtn').addEventListener('click', testCode);
   document.getElementById('checkBtn').addEventListener('click', checkCurrentPage);
@@ -362,72 +363,63 @@ function extractSummaryFromBuffer(buf) {
   return raw.length > 10 ? raw : null;
 }
 
+// The request itself runs in background.js so it survives the popup being
+// dismissed. The popup just mirrors the "nd_job" record from storage.
 async function runDistill(text, code) {
   _savedResult = null;
-  var chunkBuffer = '';
-
   try {
-    var resp = await fetch(SERVER_URL + '/api/distill', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: text.substring(0, 15000), code: code, style: 'executive', platform: 'ios' })
-    });
-
-    if (!resp.ok) {
-      var ed = await resp.json().catch(function(){ return {}; });
-      if (ed.error === 'free_exhausted') {
-        throw new Error('Free distillations used up. Get a Distiller Pack at pklmedialab.com');
-      }
-      throw new Error(ed.error || ed.message || 'Analysis failed \u2014 please try again.');
-    }
-
-    var reader = resp.body.getReader();
-    var decoder = new TextDecoder();
-    var buf = '';
-
-    function read() {
-      return reader.read().then(function(chunk) {
-        if (chunk.done) { showLoading(false); return; }
-        buf += decoder.decode(chunk.value, { stream: true });
-        var lines = buf.split('\n');
-        buf = lines.pop();
-
-        lines.forEach(function(line) {
-          if (!line.startsWith('data: ')) return;
-          var payload = line.slice(6).trim();
-          if (!payload) return;
-          var msg;
-          try { msg = JSON.parse(payload); } catch(e) { return; }
-
-          if (msg.error) { showError(msg.error); showLoading(false); return; }
-
-          if (msg.chunk) {
-            chunkBuffer += msg.chunk;
-            var partial = extractSummaryFromBuffer(chunkBuffer);
-            if (partial) {
-              document.getElementById('summaryText').textContent = partial;
-              document.getElementById('summaryCard').style.display = 'block';
-              document.getElementById('results').style.display = 'block';
-            }
-          }
-
-          if (msg.done && msg.result) {
-            _savedResult = msg.result;
-            renderResults(msg.result);
-            showLoading(false);
-          }
-        });
-        return read();
-      }).catch(function(e) {
-        showError('Network error \u2014 please try again.');
-        showLoading(false);
-      });
-    }
-    await read();
-  } catch(e) {
-    showError(e.message || 'Failed to connect \u2014 please try again.');
-    showLoading(false);
+    // Do not await: the reply only arrives when the job ends (and the popup may be gone by then).
+    chrome.runtime.sendMessage({
+      action: 'startDistill',
+      text: text, code: code,
+      meta: _savedMeta,
+      tabUrl: (_currentTab && _currentTab.url) || ''
+    }).catch(function() {});
+  } catch (e) {
+    showError('Could not start analysis \u2014 please try again.');
   }
+}
+
+var JOB_MAX_AGE_MS = 30 * 60 * 1000;   // restore a finished/running job for 30 min
+var JOB_STALE_MS   = 90 * 1000;        // a "running" job with no update this long is treated as lost
+
+function applyJob(job) {
+  if (!job) return;
+  if (job.meta) _savedMeta = job.meta;
+  if (job.status === 'running') {
+    if (Date.now() - (job.updated || job.started || 0) > JOB_STALE_MS) {
+      showError('The analysis was interrupted. Please tap Distill again.');
+      return;
+    }
+    showLoadingOnce();
+    if (job.partial) {
+      document.getElementById('summaryText').textContent = job.partial;
+      document.getElementById('summaryCard').style.display = 'block';
+      document.getElementById('results').style.display = 'block';
+    }
+  } else if (job.status === 'done' && job.result) {
+    _savedResult = job.result;
+    renderResults(job.result);
+    showLoading(false);
+  } else if (job.status === 'error') {
+    showError(job.error || 'Analysis failed \u2014 please try again.');
+  }
+}
+
+var _loadingOn = false;
+function showLoadingOnce() { if (!_loadingOn) { _loadingOn = true; showLoading(true); } }
+
+async function restoreJob() {
+  try {
+    var d = await chrome.storage.local.get(['nd_job']);
+    var job = d.nd_job;
+    if (!job) return;
+    if (Date.now() - (job.updated || 0) > JOB_MAX_AGE_MS) { chrome.storage.local.remove(['nd_job']); return; }
+    applyJob(job);
+  } catch (e) {}
+  chrome.storage.onChanged.addListener(function(changes, area) {
+    if (area === 'local' && changes.nd_job && changes.nd_job.newValue) applyJob(changes.nd_job.newValue);
+  });
 }
 
 function showDemo() {
@@ -692,11 +684,13 @@ function resetResults() {
   document.getElementById('customText').value = '';
   _savedResult = null;
   _savedMeta = null;
+  try { chrome.storage.local.remove(['nd_job']); } catch(e) {}
   var db = document.getElementById('demoBanner');
   if (db) db.style.display = 'none';
 }
 
 function showLoading(on) {
+  _loadingOn = on;
   document.getElementById('loading').style.display = on ? 'block' : 'none';
   document.getElementById('checkBtn').style.display = on ? 'none' : 'block';
   document.getElementById('checkCustomBtn').disabled = on;
