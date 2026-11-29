@@ -398,11 +398,11 @@ async function renderDbg(job) {
   var dbg = {};
   try { dbg = (await chrome.storage.local.get(['nd_debug'])).nd_debug || {}; } catch (e) {}
   var now = Date.now();
-  el.textContent = 'dbg v2 | sent:' + (_dbg.sent ? Math.round((now - _dbg.sent) / 1000) + 's ago' : 'no') +
+  el.textContent = 'dbg v3 | sent:' + (_dbg.sent ? Math.round((now - _dbg.sent) / 1000) + 's ago' : 'no') +
     ' cb:' + _dbg.cb +
     ' | bgRecv:' + (dbg.recv ? Math.round((now - dbg.recv) / 1000) + 's ago' : 'never') +
     ' | job:' + (job ? job.status + ' upd ' + Math.round((now - (job.updated || 0)) / 1000) + 's' +
-      ' match:' + jobMatchesPage(job) + ' partial:' + ((job.partial || '').length) : 'none') +
+      ' match:' + jobMatchesPage(job) + ' partial:' + ((job.partial || '').length) + ' chunks:' + (job.chunks === undefined ? '?' : job.chunks) + ' hb:' + (job.hb ? Math.round((now - job.hb) / 1000) + 's' : '?') : 'none') +
     ' | tab:' + ((_currentTab && _currentTab.url) ? _currentTab.url.slice(-30) : 'noUrl') +
     (job && job.tabUrl ? ' jobTab:' + job.tabUrl.slice(-30) : '');
 }

@@ -37,8 +37,16 @@ async function saveJob(job) {
 async function runJob(text, code, meta, tabUrl) {
   var myId = ++_jobId;
   var job = { id: myId, status: 'running', partial: '', result: null, error: null,
-              meta: meta || null, tabUrl: tabUrl || '', started: Date.now() };
+              meta: meta || null, tabUrl: tabUrl || '', started: Date.now(), chunks: 0, hb: Date.now() };
   await saveJob(job);
+
+  // Heartbeat: periodic extension-API activity to discourage the browser from suspending this
+  // script while the request is in flight (effect on iOS Safari is untested).
+  var hbTimer = setInterval(function () {
+    job.hb = Date.now();
+    try { chrome.runtime.getPlatformInfo(function () {}); } catch (e) {}
+    saveJob(job);
+  }, 5000);
 
   try {
     var resp = await fetch(SERVER_URL + '/api/distill', {
@@ -76,6 +84,7 @@ async function runJob(text, code, meta, tabUrl) {
         if (msg.error) { job.status = 'error'; job.error = msg.error; await saveJob(job); return; }
 
         if (msg.chunk) {
+          job.chunks++;
           chunkBuffer += msg.chunk;
           var partial = extractSummaryFromBuffer(chunkBuffer);
           if (partial && Date.now() - lastSave > 150) {
@@ -95,8 +104,10 @@ async function runJob(text, code, meta, tabUrl) {
     }
   } catch (e) {
     job.status = 'error';
-    job.error = 'Network error — please try again.';
+    job.error = 'Network error (' + (e && e.message ? e.message : 'unknown') + ') — please try again.';
     await saveJob(job);
+  } finally {
+    clearInterval(hbTimer);
   }
 }
 
