@@ -367,6 +367,8 @@ function extractSummaryFromBuffer(buf) {
 // dismissed. The popup just mirrors the "nd_job" record from storage.
 async function runDistill(text, code) {
   _savedResult = null;
+  _minStart = Date.now();
+  _lastApplied = '';
   try {
     // Do not await: the reply only arrives when the job ends (and the popup may be gone by then).
     chrome.runtime.sendMessage({
@@ -382,9 +384,23 @@ async function runDistill(text, code) {
 
 var JOB_MAX_AGE_MS = 30 * 60 * 1000;   // restore a finished/running job for 30 min
 var JOB_STALE_MS   = 90 * 1000;        // a "running" job with no update this long is treated as lost
+var _minStart = 0;                     // ignore jobs older than the Distill the user just pressed
+var _lastApplied = '';
+var _pollTimer = null;
+
+function jobMatchesPage(job) {
+  // Only show a job for the page it was started on.
+  if (!job || !job.tabUrl || !_currentTab || !_currentTab.url) return true;
+  return job.tabUrl === _currentTab.url;
+}
 
 function applyJob(job) {
   if (!job) return;
+  if (job.started && job.started < _minStart) return;
+  if (!jobMatchesPage(job)) return;
+  var key = (job.started || 0) + ':' + (job.updated || 0) + ':' + job.status;
+  if (key === _lastApplied) return;
+  _lastApplied = key;
   if (job.meta) _savedMeta = job.meta;
   if (job.status === 'running') {
     if (Date.now() - (job.updated || job.started || 0) > JOB_STALE_MS) {
@@ -409,17 +425,30 @@ function applyJob(job) {
 var _loadingOn = false;
 function showLoadingOnce() { if (!_loadingOn) { _loadingOn = true; showLoading(true); } }
 
-async function restoreJob() {
+async function readJob() {
   try {
     var d = await chrome.storage.local.get(['nd_job']);
-    var job = d.nd_job;
-    if (!job) return;
-    if (Date.now() - (job.updated || 0) > JOB_MAX_AGE_MS) { chrome.storage.local.remove(['nd_job']); return; }
-    applyJob(job);
+    return d.nd_job || null;
+  } catch (e) { return null; }
+}
+
+async function restoreJob() {
+  // 1) Always listen for updates, even when no earlier job exists.
+  try {
+    chrome.storage.onChanged.addListener(function(changes, area) {
+      if (area === 'local' && changes.nd_job && changes.nd_job.newValue) applyJob(changes.nd_job.newValue);
+    });
   } catch (e) {}
-  chrome.storage.onChanged.addListener(function(changes, area) {
-    if (area === 'local' && changes.nd_job && changes.nd_job.newValue) applyJob(changes.nd_job.newValue);
-  });
+  // 2) Backup: poll storage, in case change notifications are not delivered to the popup.
+  _pollTimer = setInterval(async function() {
+    var j = await readJob();
+    if (j) applyJob(j);
+  }, 700);
+  // 3) Restore a recent job for this page, if any.
+  var job = await readJob();
+  if (!job) return;
+  if (Date.now() - (job.updated || 0) > JOB_MAX_AGE_MS) { try { chrome.storage.local.remove(['nd_job']); } catch (e) {} return; }
+  applyJob(job);
 }
 
 function showDemo() {
