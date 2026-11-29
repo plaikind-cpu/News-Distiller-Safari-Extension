@@ -61,6 +61,7 @@ jobs:
           find extension-src -type f
 
       - name: Convert web extension to Safari extension
+        timeout-minutes: 10
         run: |
           xcrun safari-web-extension-converter ./extension-src \
             --project-location ./build \
@@ -69,6 +70,7 @@ jobs:
             --copy-resources \
             --swift \
             --no-prompt \
+            --no-open \
             --force
 
       - name: Copy icons and manifest
