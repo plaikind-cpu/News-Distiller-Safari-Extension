@@ -365,21 +365,46 @@ function extractSummaryFromBuffer(buf) {
 
 // The request itself runs in background.js so it survives the popup being
 // dismissed. The popup just mirrors the "nd_job" record from storage.
+var _dbg = { sent: 0, cb: '-' };
 async function runDistill(text, code) {
   _savedResult = null;
   _minStart = Date.now();
   _lastApplied = '';
   try {
-    // Do not await: the reply only arrives when the job ends (and the popup may be gone by then).
+    _dbg.sent = Date.now(); _dbg.cb = 'waiting';
+    // Callback form (works in every browser); the reply only arrives when the job ends.
     chrome.runtime.sendMessage({
       action: 'startDistill',
       text: text, code: code,
       meta: _savedMeta,
       tabUrl: (_currentTab && _currentTab.url) || ''
-    }).catch(function() {});
+    }, function(resp) {
+      _dbg.cb = chrome.runtime.lastError ? ('ERR ' + chrome.runtime.lastError.message) : 'ok';
+    });
   } catch (e) {
+    _dbg.cb = 'THROW ' + (e && e.message);
     showError('Could not start analysis \u2014 please try again.');
   }
+}
+
+// TEMPORARY diagnostic line (remove once the popup behaves)
+async function renderDbg(job) {
+  var el = document.getElementById('ndDbg');
+  if (!el) {
+    el = document.createElement('div'); el.id = 'ndDbg';
+    el.style.cssText = 'font:10px monospace;color:#889;padding:6px;word-break:break-all;';
+    document.body.appendChild(el);
+  }
+  var dbg = {};
+  try { dbg = (await chrome.storage.local.get(['nd_debug'])).nd_debug || {}; } catch (e) {}
+  var now = Date.now();
+  el.textContent = 'dbg v2 | sent:' + (_dbg.sent ? Math.round((now - _dbg.sent) / 1000) + 's ago' : 'no') +
+    ' cb:' + _dbg.cb +
+    ' | bgRecv:' + (dbg.recv ? Math.round((now - dbg.recv) / 1000) + 's ago' : 'never') +
+    ' | job:' + (job ? job.status + ' upd ' + Math.round((now - (job.updated || 0)) / 1000) + 's' +
+      ' match:' + jobMatchesPage(job) + ' partial:' + ((job.partial || '').length) : 'none') +
+    ' | tab:' + ((_currentTab && _currentTab.url) ? _currentTab.url.slice(-30) : 'noUrl') +
+    (job && job.tabUrl ? ' jobTab:' + job.tabUrl.slice(-30) : '');
 }
 
 var JOB_MAX_AGE_MS = 30 * 60 * 1000;   // restore a finished/running job for 30 min
@@ -443,6 +468,7 @@ async function restoreJob() {
   _pollTimer = setInterval(async function() {
     var j = await readJob();
     if (j) applyJob(j);
+    renderDbg(j);
   }, 700);
   // 3) Restore a recent job for this page, if any.
   var job = await readJob();

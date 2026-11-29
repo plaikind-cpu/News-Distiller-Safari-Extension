@@ -50,7 +50,7 @@ async function runJob(text, code, meta, tabUrl) {
     if (!resp.ok) {
       var ed = await resp.json().catch(function () { return {}; });
       var m = ed.error === 'free_exhausted'
-        ? 'Free distillations used up. Get a Distiller Pack at app.news-distiller.com/checkout'
+        ? 'Free distillations used up. Get a Distiller Pack at pklmedialab.com'
         : (ed.error || ed.message || 'Analysis failed — please try again.');
       job.status = 'error'; job.error = m; await saveJob(job); return;
     }
@@ -102,6 +102,7 @@ async function runJob(text, code, meta, tabUrl) {
 
 chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
   if (request && request.action === 'startDistill') {
+    try { chrome.storage.local.set({ nd_debug: { recv: Date.now(), textLen: (request.text || '').length, hasCode: !!request.code } }); } catch (e) {}
     // Keep the message channel open until the job finishes; this also helps
     // keep the background alive while the request is in flight.
     runJob(request.text || '', request.code || '', request.meta, request.tabUrl)
