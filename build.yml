@@ -1,0 +1,176 @@
+name: Build Safari Extension
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.0.1.app/Contents/Developer || \
+          sudo xcode-select -s /Applications/Xcode_26.0.app/Contents/Developer || \
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Install Apple Distribution Certificate
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.APPLE_DISTRIBUTION_CERT }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          KEYCHAIN_PASSWORD: temp_keychain_password
+        run: |
+          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security set-keychain-settings -t 3600 -u build.keychain
+          echo "$CERTIFICATE_BASE64" | base64 --decode > certificate.p12
+          security import certificate.p12 -k build.keychain \
+            -P "$CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign \
+            -T /usr/bin/xcodebuild
+          security set-key-partition-list -S apple-tool:,apple: -s \
+            -k "$KEYCHAIN_PASSWORD" build.keychain
+          security find-identity -v -p codesigning build.keychain
+
+      - name: Install Provisioning Profiles
+        env:
+          PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
+          PROVISIONING_PROFILE_EXT_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_EXT }}
+        run: |
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          echo "$PROVISIONING_PROFILE_BASE64" | base64 --decode > ~/Library/MobileDevice/Provisioning\ Profiles/News-Distiller-Distribution.mobileprovision
+          echo "$PROVISIONING_PROFILE_EXT_BASE64" | base64 --decode > ~/Library/MobileDevice/Provisioning\ Profiles/News-Distiller-Extension-Distribution.mobileprovision
+
+      - name: Stage extension source
+        run: |
+          rm -rf extension-src
+          mkdir -p extension-src
+          for f in manifest.json popup.html popup.js background.js content.js report.html report.js; do
+            if [ -f "$f" ]; then cp "$f" extension-src/; fi
+          done
+          if [ -d "Resources/images" ]; then
+            mkdir -p extension-src/images
+            cp Resources/images/*.png extension-src/images/ 2>/dev/null || true
+          fi
+          echo "=== extension-src contents ==="
+          find extension-src -type f
+
+      - name: Convert web extension to Safari extension
+        run: |
+          xcrun safari-web-extension-converter ./extension-src \
+            --project-location ./build \
+            --app-name "News-Distiller" \
+            --bundle-identifier com.pklmedialab.news-distiller \
+            --copy-resources \
+            --swift \
+            --no-prompt \
+            --force
+
+      - name: Copy icons and manifest
+        run: python3 generate_icons.py
+
+      - name: Fix bundle IDs and provisioning profiles
+        run: python3 fix_pbxproj.py
+
+      - name: Set build number
+        run: |
+          BUILD_NUM=$(date +%s)
+          echo "Build number: $BUILD_NUM"
+          echo "BUILD_NUM=$BUILD_NUM" >> $GITHUB_ENV
+
+      - name: Build and archive
+        env:
+          KEYCHAIN_PASSWORD: temp_keychain_password
+        run: |
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          xcodebuild \
+            -project "build/News-Distiller/News-Distiller.xcodeproj" \
+            -scheme "News-Distiller (iOS)" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="Apple Distribution: PAUL KEVIN LAIKIND (4FPWPSM7JG)" \
+            DEVELOPMENT_TEAM=4FPWPSM7JG \
+            CURRENT_PROJECT_VERSION=$BUILD_NUM \
+            MARKETING_VERSION=1.8.7 \
+            archive \
+            -archivePath build/News-Distiller.xcarchive
+
+      - name: Inject web extension resources into archive
+        run: |
+          APPEX=$(find build/News-Distiller.xcarchive -name "*.appex" | head -1)
+          echo "Found appex: $APPEX"
+          for f in manifest.json popup.html popup.js background.js content.js report.html report.js; do
+            if [ -f "$f" ]; then
+              cp "$f" "$APPEX/$f"
+              echo "Injected $f"
+            fi
+          done
+          if [ -d "Resources/images" ]; then
+            mkdir -p "$APPEX/images"
+            cp Resources/images/*.png "$APPEX/images/" 2>/dev/null || true
+            echo "Injected images/"
+          fi
+          echo "=== Final .appex contents ==="
+          ls -la "$APPEX/"
+          [ -d "$APPEX/images" ] && ls -la "$APPEX/images/" || true
+
+      - name: Create export options plist
+        run: |
+          cat > build/ExportOptions.plist << 'PLISTEOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>teamID</key>
+            <string>4FPWPSM7JG</string>
+            <key>uploadBitcode</key>
+            <false/>
+            <key>uploadSymbols</key>
+            <true/>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.pklmedialab.news-distiller</key>
+              <string>News-Distiller-Distribution</string>
+              <key>com.pklmedialab.news-distiller.extension</key>
+              <string>News-Distiller-Extension-Distribution</string>
+            </dict>
+          </dict>
+          </plist>
+          PLISTEOF
+
+      - name: Export IPA
+        env:
+          KEYCHAIN_PASSWORD: temp_keychain_password
+        run: |
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          xcodebuild \
+            -exportArchive \
+            -archivePath build/News-Distiller.xcarchive \
+            -exportOptionsPlist build/ExportOptions.plist \
+            -exportPath build/IPA
+
+      - name: Upload to App Store Connect
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          xcrun altool --upload-app \
+            --type ios \
+            --file build/IPA/News-Distiller.ipa \
+            --username "$APPLE_ID" \
+            --password "$APPLE_APP_PASSWORD" \
+            --verbose
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: News-Distiller-IPA
+          path: build/IPA/
